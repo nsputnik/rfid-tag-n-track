@@ -51,7 +51,9 @@ The web page served by the Cardputer:
 
 - **M5Stack Cardputer ADV**
 - **MToolsTec UHF Expansion** cap:
-  <https://shop.mtoolstec.com/product/uhf-expansion-for-cardputer-zero-adv>
+  <https://shop.mtoolstec.com/product/uhf-expansion-for-cardputer-zero-adv>. MToolsTec's own
+  firmware for the cap is at
+  <https://github.com/mtoolstec/cardputer-adv-uhf-expansion>.
 
 The app was written for this cap and talks to its reader directly. Without it, the app starts but
 reports "UHF reader not responding".
