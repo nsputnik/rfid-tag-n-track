@@ -10,6 +10,9 @@ Everything runs on the Cardputer itself. A web page served by the Cardputer (on 
 own hotspot) is where you edit details, look things up and import or export your lists. No cloud,
 no app to install.
 
+**Install it from your browser:** [RFID Tag 'n Track on M5Stack WebBurner](https://burner.m5stack.com/share/firmware/7YLFW5)
+(Chrome or Edge). Other ways are under [Install](#install).
+
 ## What it does
 
 - **Tag things**: scan an unknown tag and name it on the keyboard or on the web page.
@@ -78,10 +81,13 @@ on-metal tags there, or a spacer.
 
 ## Install
 
-- **M5Launcher**: install *Cardputer ADV RFID Tag 'n Track* from the Launcher's online (OTA)
-  list. Or copy `firmware/TagnTrack.bin` to a microSD card, then (with the cap **off**) install
+- **WebBurner** (M5Stack's browser flasher, Chrome or Edge):
+  [RFID Tag 'n Track](https://burner.m5stack.com/share/firmware/7YLFW5). Connect the Cardputer
+  by USB and flash it from that page. This replaces everything on the Cardputer, including
+  M5Launcher.
+- **M5Launcher**: install *RFID Tag 'n Track* from the Launcher's online (OTA) list once it
+  shows up there (the list is fed from M5Burner). Or copy `firmware/TagnTrack.bin` to a microSD card, then (with the cap **off**) install
   it from the card in the Launcher.
-- **M5Burner**: search for *Cardputer ADV RFID Tag 'n Track*.
 - **esptool** (replaces everything on the Cardputer, including M5Launcher):
 
   ```
