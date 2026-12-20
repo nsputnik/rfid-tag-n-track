@@ -57,9 +57,17 @@ struct Place {
     std::vector<String> areas;
 };
 
+// A saved Wi-Fi network, optionally linked to one of the locations: joining it (when the
+// current location's network isn't in range) makes that the current location.
+struct WifiNet {
+    String ssid, pass;
+    String location;              // "" = not linked
+};
+constexpr size_t MAX_NETWORKS = 8;
+
 struct Settings {
     String wifiPass;              // the device's own hotspot
-    String homeSsid, homePass;    // network to join instead, if set
+    std::vector<WifiNet> networks;   // saved networks, most recently joined first
     bool sound = true;
     int power = 20;               // reader output, dBm
     int antenna = -1;             // reader antenna port; -1 = module default
@@ -70,6 +78,11 @@ struct Settings {
 };
 
 extern Settings settings;
+
+WifiNet* networkBySsid(const String& ssid);
+// Adds or updates a saved network and moves it to the front (oldest dropped past MAX_NETWORKS).
+void rememberNetwork(const String& ssid, const String& pass, const String& location);
+bool forgetNetwork(const String& ssid);
 extern std::vector<Item> items;
 extern std::vector<Type> types;
 extern std::vector<Place> places;
@@ -93,6 +106,9 @@ bool remove(const String& epc);
 // or from a browser using the web page. now() is 0 until then.
 uint32_t now();
 void touch(Item& it);            // marks a change: now (or pending) and this device
+// True if the two differ in anything a person entered (name, place, type, notes, contents, fields):
+// saving without a change must not move the item's date.
+bool differs(const Item& a, const Item& b);
 size_t stampPending();           // once the clock is set; returns how many were stamped
 String isoTime(uint32_t t);      // "2026-12-12T15:04:05Z", "" for 0/pending
 uint32_t parseTime(const String& s);   // ISO 8601 (UTC) or Unix seconds; 0 if unreadable

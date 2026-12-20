@@ -147,6 +147,8 @@ void loadSettings()
 {
     File f = LittleFS.open(P_SETTINGS, FILE_READ);
     if (!f) return;
+    bool netLines = false;
+    String homeSsid, homePass;
     while (f.available()) {
         String line = f.readStringUntil('\n');
         line.replace("\r", "");   // no trim: Wi-Fi passwords may start or end with spaces
@@ -154,8 +156,11 @@ void loadSettings()
         if (eq <= 0) continue;
         String k = line.substring(0, eq), v = line.substring(eq + 1);
         if (k == "wifi_pass") settings.wifiPass = v;
-        else if (k == "home_ssid") settings.homeSsid = v;
-        else if (k == "home_pass") settings.homePass = v;
+        else if (k == "net_ssid") { netLines = true; if (v.length()) settings.networks.push_back({v, "", ""}); }
+        else if (k == "net_pass") { if (!settings.networks.empty()) settings.networks.back().pass = v; }
+        else if (k == "net_location") { if (!settings.networks.empty()) settings.networks.back().location = v; }
+        else if (k == "home_ssid") homeSsid = v;   // 1.0.0's single network
+        else if (k == "home_pass") homePass = v;
         else if (k == "sound") settings.sound = v != "0";
         else if (k == "power") settings.power = constrain(v.toInt(), 5, 20);
         else if (k == "antenna") settings.antenna = v.toInt();
@@ -165,6 +170,9 @@ void loadSettings()
         else if (k == "tz_minutes") settings.tzMinutes = v.toInt();
     }
     f.close();
+    // Upgrading from 1.0.0: its one home network becomes the first saved one, unlinked.
+    if (!netLines && homeSsid.length()) settings.networks.push_back({homeSsid, homePass, ""});
+    while (settings.networks.size() > MAX_NETWORKS) settings.networks.pop_back();
 }
 
 void loadItems()
@@ -299,8 +307,14 @@ bool saveSettings()
 {
     String s;
     s += "wifi_pass=" + settings.wifiPass + "\n";
-    s += "home_ssid=" + settings.homeSsid + "\n";
-    s += "home_pass=" + settings.homePass + "\n";
+    for (const auto& n : settings.networks) {
+        s += "net_ssid=" + n.ssid + "\n";
+        s += "net_pass=" + n.pass + "\n";
+        s += "net_location=" + n.location + "\n";
+    }
+    // Also the most recent one in 1.0.0's keys, so going back to 1.0.0 keeps a network.
+    s += "home_ssid=" + (settings.networks.empty() ? String() : settings.networks[0].ssid) + "\n";
+    s += "home_pass=" + (settings.networks.empty() ? String() : settings.networks[0].pass) + "\n";
     s += "sound=" + String(settings.sound ? 1 : 0) + "\n";
     s += "power=" + String(settings.power) + "\n";
     s += "antenna=" + String(settings.antenna) + "\n";
@@ -309,6 +323,27 @@ bool saveSettings()
     s += "here_area=" + settings.hereArea + "\n";
     s += "tz_minutes=" + String(settings.tzMinutes) + "\n";
     return replaceFile(P_SETTINGS, s);
+}
+
+WifiNet* networkBySsid(const String& ssid)
+{
+    for (auto& n : settings.networks) if (n.ssid == ssid) return &n;
+    return nullptr;
+}
+
+void rememberNetwork(const String& ssid, const String& pass, const String& location)
+{
+    forgetNetwork(ssid);
+    settings.networks.insert(settings.networks.begin(), {ssid, pass, location});
+    while (settings.networks.size() > MAX_NETWORKS) settings.networks.pop_back();
+}
+
+bool forgetNetwork(const String& ssid)
+{
+    auto& v = settings.networks;
+    for (auto i = v.begin(); i != v.end(); ++i)
+        if (i->ssid == ssid) { v.erase(i); return true; }
+    return false;
 }
 
 String itemsCsv()
@@ -468,6 +503,16 @@ uint32_t now()
 {
     time_t t = time(nullptr);
     return t > 1700000000 ? (uint32_t)t : 0;   // before late 2023 = never set
+}
+
+bool differs(const Item& a, const Item& b)
+{
+    if (a.name != b.name || a.location != b.location || a.area != b.area || a.type != b.type ||
+        a.notes != b.notes || a.contents != b.contents || a.fields.size() != b.fields.size())
+        return true;
+    for (size_t i = 0; i < a.fields.size(); ++i)
+        if (a.fields[i].key != b.fields[i].key || a.fields[i].value != b.fields[i].value) return true;
+    return false;
 }
 
 void touch(Item& it)

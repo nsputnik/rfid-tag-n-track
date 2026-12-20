@@ -95,12 +95,21 @@ rather than erasing it.
 
 ## First steps
 
-1. Fit the cap, start the app, and open **Menu → Home Wi-Fi** to join your network. Then
+1. Fit the cap, start the app, and open **Menu → Wi-Fi networks** to join your network. Then
    **Menu → Web page** shows the address (or use `tags.local`). Without Wi-Fi, the Cardputer
    makes its own hotspot; its name and password are on the screen.
+
+   It remembers up to eight networks, each linked to one of your locations. At power-on it tries
+   the current location's network first. If that isn't in range it joins another saved one, and
+   the current location switches to that network's location, so taking the Cardputer from home to
+   the studio moves it to Studio by itself. Give a location its network on the web page
+   (**Locations**, its Wi-Fi line), even before you've been there; passwords are never shown
+   there. On the Cardputer, saved networks are at the top of the list: a green dot is the one it's
+   connected to, a red dot one it isn't. **DEL** twice forgets one.
 2. On the web page, add your locations (Home, Garage…) and their areas (Top shelf, Bin 12…),
    and set the **Current Location**.
 3. Press **SPACE** on the Cardputer to scan, select a new tag and press **ENTER** to name it.
+   **ENTER** on a tag it already knows shows its location, area, type, contents and notes.
 4. Add contents and details from the web page.
 
 ## Building

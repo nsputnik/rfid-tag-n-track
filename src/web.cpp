@@ -43,6 +43,7 @@ WebServer server(80);
 bool isRunning = false;
 bool onHome = false;      // joined the home network rather than running the hotspot
 String apSsid;
+String joinedSsid;        // the saved network joined, when onHome
 uint32_t version = 1;     // item/settings version; the page re-renders when it moves
 
 String jsonStr(const String& s)
@@ -154,6 +155,15 @@ void handleState()
         if (i) s += ',';
         store::placeJson(store::places[i], s);
     }
+    // Saved Wi-Fi networks, for the Locations section. Never the passwords: the page is plain HTTP.
+    s += "],\"wifi\":[";
+    for (size_t i = 0; i < store::settings.networks.size(); ++i) {
+        const auto& n = store::settings.networks[i];
+        if (i) s += ',';
+        s += "{\"ssid\":" + jsonStr(n.ssid) + ",\"location\":" + jsonStr(n.location) +
+             ",\"secured\":" + String(n.pass.length() ? "true" : "false") +
+             ",\"connected\":" + String(onHome && joinedSsid == n.ssid ? "true" : "false") + "}";
+    }
     s += "],\"types\":[";
     for (size_t i = 0; i < store::types.size(); ++i) {
         if (i) s += ',';
@@ -189,13 +199,19 @@ void handleItem()
         if (deserializeJson(d, server.arg("details"))) return sendErr("Couldn't read the details");
         String type = store::clean(d["type"] | "", store::TYPE_LEN);
         if (type.length() && !store::typeByName(type)) return sendErr("Unknown type: add it under Types first");
+        const store::Item* old = store::byEpc(epc);
+        store::Item before = old ? *old : store::Item{};
         store::Item& it = store::upsert(epc, name, server.arg("location"));
         store::setDetails(it, d.as<JsonObjectConst>());
         if (!it.location.length()) it.area = "";
-        store::touch(it);
+        if (!old || store::differs(before, it)) store::touch(it);
+        else { changed(); return sendOk(); }   // saved without a change: keep its date
         if (store::notePlace(it.location, it.area)) store::savePlaces();
     } else {
+        const store::Item* old = store::byEpc(epc);
+        store::Item before = old ? *old : store::Item{};
         store::Item& it = store::upsert(epc, name, server.arg("location"));
+        if (old && !store::differs(before, it)) return sendOk();   // no change: keep its date
         store::touch(it);
         if (store::notePlace(it.location, "")) store::savePlaces();
     }
@@ -259,9 +275,14 @@ void handlePlace()
     if (!p) { store::places.push_back({name, {}}); p = &store::places.back(); }
     String was = p->name;
     p->name = name;
-    if (was.length() && was != name)
+    bool nets = false;
+    if (was.length() && was != name) {
         for (auto& it : store::items) if (it.location.equalsIgnoreCase(was)) { it.location = name; store::touch(it); }
+        for (auto& n : store::settings.networks) if (n.location.equalsIgnoreCase(was)) { n.location = name; nets = true; }
+        if (store::settings.hereLocation.equalsIgnoreCase(was)) { store::settings.hereLocation = name; nets = true; }
+    }
     changed();
+    if (nets) store::saveSettings();
     if (!store::savePlaces() || !store::saveItems()) return sendErr("Saving to flash failed");
     sendOk();
 }
@@ -275,8 +296,45 @@ void handlePlaceDelete()
     auto at = std::find_if(v.begin(), v.end(), [&](const store::Place& p) { return p.name.equalsIgnoreCase(name); });
     if (at == v.end()) return sendErr("That location no longer exists");
     v.erase(at);
+    // Its Wi-Fi network stays saved, no longer linked to a location.
+    bool nets = false;
+    for (auto& n : store::settings.networks) if (n.location.equalsIgnoreCase(name)) { n.location = ""; nets = true; }
+    if (nets) store::saveSettings();
     changed();
     if (!store::savePlaces()) return sendErr("Saving to flash failed");
+    sendOk();
+}
+
+// A location's Wi-Fi network: one per location. ssid "" removes it. An empty password keeps the saved
+// one when the network is already saved (the page never gets passwords back); for a new network it
+// means an open network. A network another location had moves here.
+void handlePlaceWifi()
+{
+    store::Place* p = store::placeByName(server.arg("location"));
+    if (!p) return sendErr("That location no longer exists");
+    String ssid = server.arg("ssid"), pass = server.arg("pass");
+    ssid.trim();
+    if (ssid.length() > 32) return sendErr("A Wi-Fi name is at most 32 characters");
+    if (pass.length() > 63) return sendErr("A Wi-Fi password is at most 63 characters");
+    if (pass.length() && pass.length() < 8) return sendErr("A Wi-Fi password has at least 8 characters");
+    auto& nets = store::settings.networks;
+    const store::WifiNet* had = ssid.length() ? store::networkBySsid(ssid) : nullptr;
+    if (had && !pass.length()) pass = had->pass;
+    // The location's previous network is forgotten (it was only there for this location).
+    for (size_t i = nets.size(); i-- > 0;)
+        if (nets[i].location.equalsIgnoreCase(p->name) && nets[i].ssid != ssid) nets.erase(nets.begin() + i);
+    if (ssid.length()) store::rememberNetwork(ssid, pass, p->name);
+    changed();
+    if (!store::saveSettings()) return sendErr("Saving to flash failed");
+    sendOk();
+}
+
+// Forgets a saved network (one not linked to a location, or any).
+void handleWifiDelete()
+{
+    if (!store::forgetNetwork(server.arg("ssid"))) return sendErr("That network isn't saved");
+    changed();
+    if (!store::saveSettings()) return sendErr("Saving to flash failed");
     sendOk();
 }
 
@@ -555,7 +613,7 @@ void handleClear()
     sendOk();
 }
 
-String homeError;          // why the last home join failed, for the screen and serial
+String homeError;          // why the last join failed, for the screen and serial
 volatile int lastReason = 0;
 
 const char* authName(wifi_auth_mode_t a)
@@ -587,50 +645,18 @@ String reasonText(int r)
     }
 }
 
-bool joinHome()
+// Tries one network; true once joined. Sets homeError (and logs) when it fails.
+bool joinOne(const store::WifiNet& net, int rssi, const String& security)
 {
-    const auto& st = store::settings;
-    homeError = "";
-    if (!st.homeSsid.length()) return false;
-    WiFi.mode(WIFI_STA);
-    WiFi.setHostname("tags");
-    uint8_t before = 0;
-    esp_wifi_get_protocol(WIFI_IF_STA, &before);
-    Serial.printf("[wifi] protocol at start: 0x%02x\n", before);
-    resetRadio(WIFI_IF_STA);
-
-    // Scan first, for the log and the failure message. One scan can miss a network's beacon, so
-    // look up to three times, and try to join anyway if it never shows (WiFi.begin scans again).
-    int found = -1, n = 0;
-    String security = "not seen in scan";
-    int rssi = 0, channel = 0;
-    for (int attempt = 0; attempt < 3 && found < 0; ++attempt) {
-        n = WiFi.scanNetworks();
-        Serial.printf("[wifi] scan %d: %d networks (2.4 GHz only)\n", attempt + 1, n);
-        for (int i = 0; i < n; ++i) {
-            bool mine = WiFi.SSID(i) == st.homeSsid;
-            Serial.printf("[wifi] %s %-32s ch %2d  %4d dBm  %s\n", mine ? "*" : " ", WiFi.SSID(i).c_str(),
-                          WiFi.channel(i), WiFi.RSSI(i), authName(WiFi.encryptionType(i)));
-            if (mine && (found < 0 || WiFi.RSSI(i) > WiFi.RSSI(found))) found = i;
-        }
-        if (found >= 0) {
-            security = authName(WiFi.encryptionType(found));
-            rssi = WiFi.RSSI(found);
-            channel = WiFi.channel(found);
-        }
-        WiFi.scanDelete();
-    }
-    if (found < 0) Serial.printf("[wifi] %s not seen in 3 scans; trying to join anyway\n", st.homeSsid.c_str());
-
     wifi_event_id_t ev = WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
         lastReason = info.wifi_sta_disconnected.reason;
         Serial.printf("[wifi] disconnected, reason %d\n", lastReason);
     }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
-    Serial.printf("[wifi] joining \"%s\" (%s, %d dBm, ch %d, pw %u chars)\n", st.homeSsid.c_str(),
-                  security.c_str(), rssi, channel, st.homePass.length());
+    Serial.printf("[wifi] joining \"%s\" (%s, %d dBm, pw %u chars)\n", net.ssid.c_str(), security.c_str(), rssi,
+                  net.pass.length());
     lastReason = 0;
     resetRadio(WIFI_IF_STA);
-    WiFi.begin(st.homeSsid.c_str(), st.homePass.c_str());
+    WiFi.begin(net.ssid.c_str(), net.pass.c_str());
     uint32_t until = millis() + 15000;
     while (WiFi.status() != WL_CONNECTED && millis() < until) {
         delay(100);
@@ -639,12 +665,78 @@ bool joinHome()
     WiFi.removeEvent(ev);
     if (WiFi.status() == WL_CONNECTED) {
         Serial.printf("[wifi] joined, ip %s, rssi %d\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
-        configTime(0, 0, "pool.ntp.org", "time.google.com");   // UTC; item timestamps need real time
         return true;
     }
-    homeError = (lastReason ? reasonText(lastReason) : String("timed out")) + " (" + security +
-                (found >= 0 ? ", " + String(rssi) + " dBm" : String()) + ", pw " + String(st.homePass.length()) + " chars)";
+    homeError = net.ssid + ": " + (lastReason ? reasonText(lastReason) : String("timed out")) + " (" + security +
+                (rssi ? ", " + String(rssi) + " dBm" : String()) + ", pw " + String(net.pass.length()) + " chars)";
     Serial.printf("[wifi] join failed: %s\n", homeError.c_str());
+    WiFi.disconnect(false);   // stay in station mode for the next try
+    delay(100);
+    return false;
+}
+
+// Joins a saved network: `only` if given, else the one linked to the current location if it's in
+// range, else the strongest other saved network in range (main then switches the current location
+// to that network's). With none seen in the scans, tries the current location's network (or the
+// most recent one) anyway: one scan can miss a beacon, and hidden networks never show.
+bool joinSaved(const String& only)
+{
+    const auto& st = store::settings;
+    homeError = "";
+    joinedSsid = "";
+    std::vector<const store::WifiNet*> saved;
+    for (const auto& n : st.networks) if (!only.length() || n.ssid == only) saved.push_back(&n);
+    if (saved.empty()) return false;
+    Serial.printf("[wifi] current location: %s\n", st.hereLocation.length() ? st.hereLocation.c_str() : "(not set)");
+    for (auto* s : saved)
+        Serial.printf("[wifi] saved: %-32s location %s\n", s->ssid.c_str(), s->location.length() ? s->location.c_str() : "(none)");
+    WiFi.mode(WIFI_STA);
+    WiFi.setHostname("tags");
+    resetRadio(WIFI_IF_STA);
+
+    struct Seen { const store::WifiNet* net; int rssi; String security; };
+    std::vector<Seen> seen;
+    for (int attempt = 0; attempt < 3 && seen.empty(); ++attempt) {
+        int n = WiFi.scanNetworks();
+        Serial.printf("[wifi] scan %d: %d networks (2.4 GHz only)\n", attempt + 1, n);
+        for (int i = 0; i < n; ++i) {
+            const store::WifiNet* mine = nullptr;
+            for (auto* s : saved) if (WiFi.SSID(i) == s->ssid) mine = s;
+            Serial.printf("[wifi] %s %-32s ch %2d  %4d dBm  %s\n", mine ? "*" : " ", WiFi.SSID(i).c_str(),
+                          WiFi.channel(i), WiFi.RSSI(i), authName(WiFi.encryptionType(i)));
+            if (!mine) continue;
+            bool dup = false;
+            for (auto& e : seen) if (e.net == mine) { dup = true; e.rssi = std::max(e.rssi, (int)WiFi.RSSI(i)); }
+            if (!dup) seen.push_back({mine, WiFi.RSSI(i), authName(WiFi.encryptionType(i))});
+        }
+        WiFi.scanDelete();
+    }
+    auto here = [&](const store::WifiNet* n) {
+        return st.hereLocation.length() && n->location.equalsIgnoreCase(st.hereLocation);
+    };
+    if (seen.empty()) {
+        const store::WifiNet* guess = saved[0];
+        for (auto* s : saved) if (here(s)) { guess = s; break; }
+        Serial.printf("[wifi] no saved network seen in 3 scans; trying %s anyway\n", guess->ssid.c_str());
+        seen.push_back({guess, 0, "not seen in scan"});
+    }
+    // The current location's network first, then the rest by signal.
+    std::sort(seen.begin(), seen.end(), [&](const Seen& a, const Seen& b) {
+        if (here(a.net) != here(b.net)) return here(a.net);
+        return a.rssi > b.rssi;
+    });
+    for (const auto& e : seen)
+        Serial.printf("[wifi] candidate %s%s\n", e.net->ssid.c_str(), here(e.net) ? " (current location's network)" : "");
+    String errors;
+    for (size_t i = 0; i < seen.size() && i < 3; ++i) {
+        if (joinOne(*seen[i].net, seen[i].rssi, seen[i].security)) {
+            joinedSsid = seen[i].net->ssid;
+            configTime(0, 0, "pool.ntp.org", "time.google.com");   // UTC; item timestamps need real time
+            return true;
+        }
+        errors += (errors.length() ? "; " : "") + homeError;
+    }
+    homeError = errors;
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
     delay(100);
@@ -670,10 +762,11 @@ bool startHotspot()
 
 }  // namespace
 
-bool start()
+bool start(const String& only, bool hotspotOnly)
 {
     if (isRunning) return true;
-    onHome = joinHome();
+    if (hotspotOnly) homeError = "";
+    onHome = !hotspotOnly && joinSaved(only);
     if (!onHome && !startHotspot()) return false;
     if (onHome && MDNS.begin("tags")) MDNS.addService("http", "tcp", 80);
     server.on("/", HTTP_GET, handleIndex);
@@ -686,6 +779,8 @@ bool start()
     server.on("/api/placedelete", HTTP_POST, handlePlaceDelete);
     server.on("/api/area", HTTP_POST, handleArea);
     server.on("/api/areadelete", HTTP_POST, handleAreaDelete);
+    server.on("/api/placewifi", HTTP_POST, handlePlaceWifi);
+    server.on("/api/wifidelete", HTTP_POST, handleWifiDelete);
     server.on("/items.json", HTTP_GET, handleExportJson);
     server.on("/api/import", HTTP_POST, handleImport);
     server.on("/api/scan", HTTP_POST, handleScan);
@@ -729,7 +824,7 @@ void handle() { if (isRunning) server.handleClient(); }
 bool home() { return onHome; }
 bool homeConnected() { return onHome && WiFi.status() == WL_CONNECTED; }
 String homeFailReason() { return homeError; }
-String ssid() { return onHome ? store::settings.homeSsid : apSsid; }
+String ssid() { return onHome ? joinedSsid : apSsid; }
 String password() { return store::settings.wifiPass; }
 String ip() { return (onHome ? WiFi.localIP() : WiFi.softAPIP()).toString(); }
 int clients() { return isRunning && !onHome ? WiFi.softAPgetStationNum() : 0; }

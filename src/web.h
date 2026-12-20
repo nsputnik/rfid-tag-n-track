@@ -6,17 +6,18 @@
 
 namespace web {
 
-bool start();
+// Joins a saved network (only `only`, if given; see joinSaved in web.cpp), else starts the
+// device's own hotspot. hotspotOnly skips the saved networks.
+bool start(const String& only = "", bool hotspotOnly = false);
 void stop();
 bool running();
 void handle();
 
-// Joins the home network (settings home_ssid) when one is set and reachable;
-// otherwise starts the device's own hotspot.
+// True when on a saved network rather than the hotspot.
 bool home();
 bool homeConnected();
 String homeFailReason();   // why the last home join failed ("" if it didn't)
-String ssid();       // network in use: the home SSID, or the hotspot's name
+String ssid();       // network in use: the saved network joined, or the hotspot's name
 String password();   // hotspot password
 String ip();
 int clients();       // hotspot only

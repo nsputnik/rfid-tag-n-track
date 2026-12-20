@@ -24,7 +24,7 @@ constexpr int ROW_H = 16;
 
 M5Canvas canvas(&M5Cardputer.Display);
 
-enum class Screen { Scan, Edit, Picker, Details, AuditPick, Audit, PastAudits, CurrentPick, Find, SearchEntry, Search, Menu, Web, WifiScan, WifiPass };
+enum class Screen { Scan, Edit, Picker, Details, AuditPick, Audit, PastAudits, CurrentPick, Find, SearchEntry, Search, Menu, Web, WifiScan, WifiPass, WifiLoc };
 Screen screen = Screen::Scan;
 
 String toastText;
@@ -39,10 +39,9 @@ String selEpc;
 int scanFirst = 0;
 uint32_t clearArmedAt = 0;     // DEL pressed once; a second press within 2 s clears
 
-// Edit: naming a tag (new or existing).
-String editEpc, editName, editLoc;
-int editField = 0;             // 0 = name, 1 = location
-int editLocCycle = -1;         // TAB cycles through existing locations
+// Edit: naming a tag (new or existing). Only the name: a new tag gets the current location, and
+// audits move tags between locations; areas, types and contents are set on the web page.
+String editEpc, editName;
 Screen editReturn = Screen::Scan;
 
 // Picker: the item list, for browsing (ENTER edits) or choosing a tag to find.
@@ -87,10 +86,13 @@ std::vector<Note> pattern;   // notes waiting to play
 
 unsigned menuSel = 0, menuFirst = 0;
 
-struct Network { String ssid; int rssi; bool open; };
-std::vector<Network> networks;
+struct Network { String ssid; int rssi; bool open; bool saved; bool inRange; bool connected; };
+std::vector<Network> networks;   // the Wi-Fi screen: saved networks (in range first), then the rest
 unsigned netSel = 0;
-String netSsid, netPass;
+String netSsid, netPass;         // the network being added or edited
+bool netOpen = false;
+int netLocSel = 0, netLocFirst = 0;
+uint32_t netForgetArmedAt = 0;   // DEL once arms, again within 2 s forgets
 
 // --- small helpers ------------------------------------------------------------
 
@@ -371,7 +373,11 @@ void drawScan()
     }
     scrollBar(top, rows, scanFirst, n);
     if (clearArmedAt && now - clearArmedAt < 2000) hint("Press DEL again to clear the list");
-    else hint(String(reader::scanning() ? "SPACE stop" : "SPACE scan") + "  ENTER name  DEL clear  TAB menu");
+    else {
+        bool known = n && store::byEpc(seen[n - 1 - sel].epc);
+        hint(String(reader::scanning() ? "SPACE stop" : "SPACE scan") + (known ? "  ENTER view" : "  ENTER name") +
+             "  DEL clear  TAB menu");
+    }
 }
 
 void drawField(const char* name, const String& value, int y, bool active, int boxX = 66)
@@ -390,29 +396,26 @@ void drawField(const char* name, const String& value, int y, bool active, int bo
 
 void drawEdit()
 {
-    bool existing = store::byEpc(editEpc) != nullptr;
-    header(existing ? "EDIT TAG" : "NAME TAG");
+    const store::Item* it = store::byEpc(editEpc);
+    header(it ? "RENAME TAG" : "NAME TAG");
     canvas.setFont(&fonts::Font0);
     canvas.setTextDatum(top_left);
     canvas.setTextColor(MUTED);
     canvas.drawString(fit(editEpc, 232), 4, 18);
-    drawField("Name", editName, 32, editField == 0);
-    drawField("Location", editLoc, 60, editField == 1);
+    drawField("Name", editName, 32, true);
     canvas.setFont(&fonts::Font0);
     canvas.setTextDatum(top_left);
     canvas.setTextColor(MUTED);
-    if (editField == 1) {
-        auto locs = store::locations();
-        canvas.drawString(locs.empty() ? "e.g. Home, Garage, Hall closet" : "TAB picks a location you've used", 4, 90);
-    } else if (existing) {
-        canvas.drawString("Save with an empty name to forget this tag", 4, 90);
-    }
+    String loc = it ? store::placeText(*it) : store::settings.hereLocation;
+    canvas.drawString(fit("Location: " + (loc.length() ? loc : String("none (an audit sets it)")) +
+                          (it ? "" : " (current)"), 232), 4, 64);
+    if (it) canvas.drawString("Save with an empty name to forget this tag", 4, 78);
     const auto* s = session::find(editEpc);
     if (s && millis() - s->last < 1500) {
         canvas.setTextColor(GOOD);
         canvas.drawString("in range now", 4, 104);
     }
-    hint(editField == 0 ? "ENTER next   ` cancel" : "ENTER save   TAB location   ` cancel");
+    hint("ENTER save   ` cancel");
 }
 
 // Splits text into lines that fit `width` pixels in the current font, at spaces where possible.
@@ -450,10 +453,12 @@ std::vector<DLine> detailLines(const store::Item& it)
     canvas.setFont(&fonts::Font2);
     const int W = 228;
     std::vector<DLine> v;
-    String meta = it.type;
-    String where = store::placeText(it);
-    if (where.length()) meta += (meta.length() ? " - " : "") + where;
-    if (meta.length()) for (auto& l : wrap(meta, W)) v.push_back({l, MUTED});
+    auto labelled = [&](const String& key, const String& value) {
+        if (value.length()) for (auto& l : wrap(key + ": " + value, W)) v.push_back({l, MUTED});
+    };
+    labelled("Location", it.location);
+    labelled("Area", it.area);
+    labelled("Type", it.type);
     for (const auto& f : it.fields)
         for (auto& l : wrap(f.key + ": " + f.value, W)) v.push_back({l, INK});
     auto block = [&](const char* title, const String& text, bool bullets) {
@@ -499,7 +504,7 @@ void drawDetails()
         canvas.drawString(l.text, 4, top + r * ROW_H);
     }
     scrollBar(top, rows, detailFirst, lines.size());
-    hint(String((int)lines.size() > rows ? "; . scroll  " : "") + "ENTER edit  F find  ` back");
+    hint(String((int)lines.size() > rows ? "; . scroll  " : "") + "ENTER rename  F find  ` back");
 }
 
 void openDetails(const String& epc, Screen back)
@@ -547,7 +552,7 @@ void drawPicker()
         canvas.drawString(fit(it->name, room), 14, y + 8);
     }
     scrollBar(top, rows, pickFirst, n);
-    hint(pickFor == PickFor::Find ? "; . move  ENTER find  TAB details  ` back" : "; . move  ENTER edit  TAB details  ` back");
+    hint(pickFor == PickFor::Find ? "; . move  ENTER find  TAB details  ` back" : "; . move  ENTER view  type to filter  ` back");
 }
 
 // Places to audit or to be at: "All items"/"Not set", then each location. Areas
@@ -779,7 +784,7 @@ std::vector<String> menuItems()
             session::search.active ? "Search (\"" + session::search.query + "\")" : "Search contents",
             "Items (" + String(store::items.size()) + ")",
             web::running() ? "Web page (Wi-Fi on)" : "Web page",
-            "Home Wi-Fi: " + (st.homeSsid.length() ? st.homeSsid : String("not set")),
+            st.networks.empty() ? String("Wi-Fi networks: none saved") : "Wi-Fi networks (" + String(st.networks.size()) + " saved)",
             web::running() ? "Turn Wi-Fi off" : "",
             "Power: " + String(reader::power()) + " dBm",
             String("Sound: ") + (st.sound ? "on" : "off")};
@@ -848,10 +853,10 @@ void drawWeb()
     } else {
         String join = "WIFI:T:WPA;S:" + web::ssid() + ";P:" + web::password() + ";;";
         canvas.qrcode(join.c_str(), 148, 18, 88, 3);
-        bool failed = store::settings.homeSsid.length() > 0;
+        bool failed = web::homeFailReason().length() > 0;
         canvas.setFont(&fonts::Font0);
         canvas.setTextColor(failed ? WARN : MUTED);
-        canvas.drawString(failed ? "Home Wi-Fi failed. Hotspot:" : "1. Scan to join, or Wi-Fi:", 4, 18);
+        canvas.drawString(failed ? "Saved Wi-Fi failed. Hotspot:" : "1. Scan to join, or Wi-Fi:", 4, 18);
         canvas.setFont(&fonts::Font2);
         canvas.setTextColor(INK);
         canvas.drawString(web::ssid(), 4, 28);
@@ -883,30 +888,57 @@ void drawWeb()
 
 void drawWifiScan()
 {
-    header("HOME WI-FI");
-    canvas.setFont(&fonts::Font2);
-    unsigned count = networks.size() + 1;   // + "use hotspot only"
+    header("WI-FI NETWORKS");
+    unsigned count = networks.size() + 1;   // + "use the hotspot"
     unsigned first = netSel >= 5 ? netSel - 4 : 0;
+    bool armed = netForgetArmedAt && millis() - netForgetArmedAt < 2000;
     for (unsigned r = 0; r < 5 && first + r < count; ++r) {
         unsigned i = first + r;
         int y = 16 + r * 21;
         bool sel = i == netSel;
         if (sel) canvas.fillRoundRect(2, y - 1, 236, 19, 3, PANEL);
-        canvas.setTextColor(sel ? ACCENT : INK);
         canvas.setTextDatum(top_left);
+        canvas.setFont(&fonts::Font2);
         if (i == networks.size()) {
             canvas.setTextColor(sel ? ACCENT : MUTED);
-            canvas.drawString(store::settings.homeSsid.length() ? "Forget home Wi-Fi (hotspot only)" : "Use hotspot only", 10, y);
+            canvas.drawString("Use the hotspot this time", 10, y);
             continue;
         }
         const auto& n = networks[i];
-        int bars = n.rssi > -55 ? 4 : n.rssi > -67 ? 3 : n.rssi > -78 ? 2 : 1;
-        for (int b = 0; b < 4; ++b)
-            canvas.fillRect(222 + b * 4, y + 13 - (b + 1) * 3, 3, (b + 1) * 3, b < bars ? (sel ? ACCENT : INK) : PANEL);
-        canvas.drawString(fit((n.open ? "" : "* ") + n.ssid, 200), 10, y);
+        if (n.inRange) {
+            int bars = n.rssi > -55 ? 4 : n.rssi > -67 ? 3 : n.rssi > -78 ? 2 : 1;
+            for (int b = 0; b < 4; ++b)
+                canvas.fillRect(222 + b * 4, y + 13 - (b + 1) * 3, 3, (b + 1) * 3, b < bars ? (sel ? ACCENT : INK) : PANEL);
+        }
+        int nameW = 206;
+        if (n.saved) {
+            canvas.fillCircle(5, y + 8, 2, n.connected ? GOOD : BAD);   // saved: green = connected now
+            const auto* sv = store::networkBySsid(n.ssid);
+            String right = sel && armed ? String("DEL again: forget") : sv && sv->location.length() ? sv->location
+                                                                       : n.inRange ? String() : String("not in range");
+            if (right.length()) {
+                canvas.setFont(&fonts::Font0);
+                right = fit(right, 90);
+                canvas.setTextDatum(top_right);
+                canvas.setTextColor(sel && armed ? WARN : MUTED);
+                canvas.drawString(right, 216, y + 4);
+                nameW -= canvas.textWidth(right) + 8;
+                canvas.setTextDatum(top_left);
+                canvas.setFont(&fonts::Font2);
+            }
+        }
+        canvas.setTextColor(sel ? ACCENT : n.inRange ? INK : MUTED);
+        canvas.drawString(fit((n.open ? "" : "* ") + n.ssid, nameW), 10, y);
     }
     if (networks.empty()) centered("No networks found", 80, MUTED);
-    hint("; . move  ENTER choose  * password  ` back");
+    hint("; . move  ENTER choose  DEL forget  ` back");
+}
+
+void drawWifiLoc()
+{
+    header("WHERE IS THIS WI-FI?");
+    drawSpots(spots(), netLocSel, netLocFirst, "No location", false);
+    hint("ENTER save + join   ` back");
 }
 
 void drawWifiPass()
@@ -924,7 +956,7 @@ void drawWifiPass()
     canvas.setTextColor(MUTED);
     canvas.setTextDatum(top_left);
     canvas.drawString("Saved in the Cardputer's flash", 4, 84);
-    hint("ENTER join   DEL erase   ` back");
+    hint("ENTER next   DEL erase   ` back");
 }
 
 void drawSearch()
@@ -1068,6 +1100,7 @@ void draw()
         case Screen::Web: drawWeb(); break;
         case Screen::WifiScan: drawWifiScan(); break;
         case Screen::WifiPass: drawWifiPass(); break;
+        case Screen::WifiLoc: drawWifiLoc(); break;
     }
     drawToast();
     canvas.pushSprite(0, 0);
@@ -1107,9 +1140,6 @@ void startEdit(const String& epc, Screen back)
     editEpc = epc;
     const store::Item* it = store::byEpc(epc);
     editName = it ? it->name : String();
-    editLoc = it ? it->location : store::settings.hereLocation;   // new tags: the current location
-    editField = 0;
-    editLocCycle = -1;
     editReturn = back;
     screen = Screen::Edit;
 }
@@ -1118,19 +1148,16 @@ void commitEdit()
 {
     String name = store::clean(editName, store::NAME_LEN);
     bool existing = store::byEpc(editEpc) != nullptr;
-    if (editField == 0) {
-        if (!name.length() && !existing) { beep(300, 120); return; }
-        editField = 1;
-        return;
-    }
+    if (!name.length() && !existing) { beep(300, 120); return; }
     if (!name.length()) {
         store::remove(editEpc);
         toast("Forgot that tag", MUTED);
     } else {
         const store::Item* before = store::byEpc(editEpc);
-        String oldLoc = before ? before->location : String();
-        store::Item& it = store::upsert(editEpc, name, editLoc);
-        if (!it.location.equalsIgnoreCase(oldLoc)) it.area = "";   // areas belong to a location
+        if (before && before->name == name) { screen = editReturn; return; }   // unchanged: keep its date
+        // The location stays as it was; a new tag gets the current one.
+        String loc = before ? before->location : store::settings.hereLocation;
+        store::Item& it = store::upsert(editEpc, name, loc);
         store::touch(it);
         if (store::notePlace(it.location, it.area)) store::savePlaces();
         beep(2600, 40);
@@ -1141,19 +1168,54 @@ void commitEdit()
     screen = editReturn;
 }
 
-void openWeb()
+// After joining a saved network: it becomes the most recent one, and its location (if it has one,
+// and it still exists) the current location. Returns what to tell the user ("" = nothing new).
+String afterJoin()
 {
-    if (store::settings.homeSsid.length()) busy("WEB PAGE", "Joining " + store::settings.homeSsid + "...");
+    if (!web::home()) return "";
+    const store::WifiNet* n = store::networkBySsid(web::ssid());
+    if (!n) return "";
+    store::WifiNet net = *n;
+    auto& st = store::settings;
+    bool moved = st.networks[0].ssid != net.ssid;
+    if (moved) store::rememberNetwork(net.ssid, net.pass, net.location);
+    bool relocated = net.location.length() && !net.location.equalsIgnoreCase(st.hereLocation) &&
+                     store::placeByName(net.location);
+    if (relocated) {
+        st.hereLocation = store::placeByName(net.location)->name;
+        st.hereArea = "";
+        web::changed();
+    }
+    if (moved || relocated) store::saveSettings();
+    Serial.printf("[wifi] on %s (location %s): current location %s\n", net.ssid.c_str(),
+                  net.location.length() ? net.location.c_str() : "none", relocated ? ("now " + st.hereLocation).c_str() : "unchanged");
+    return relocated ? "Location: " + st.hereLocation + " (on " + net.ssid + ")" : String();
+}
+
+void openWeb(const String& only = "")
+{
+    const auto& nets = store::settings.networks;
+    if (only.length()) busy("WEB PAGE", "Joining " + only + "...");
+    else if (nets.size() == 1) busy("WEB PAGE", "Joining " + nets[0].ssid + "...");
+    else if (nets.size() > 1) busy("WEB PAGE", "Looking for saved Wi-Fi...");
     else busy("WEB PAGE", "Starting Wi-Fi...");
-    if (!web::start()) toast("Wi-Fi failed to start", BAD);
     screen = Screen::Web;
+    if (!web::start(only)) { toast("Wi-Fi failed to start", BAD); return; }
+    String moved = afterJoin();
+    if (moved.length()) toast(moved, GOOD);
 }
 
 void scanNetworks()
 {
-    busy("HOME WI-FI", "Scanning...");
-    web::stop();
-    WiFi.mode(WIFI_STA);
+    busy("WI-FI NETWORKS", "Scanning...");
+    // On a saved network, scan without leaving it (so it shows as connected, and backing out keeps
+    // the page up). The hotspot has to stop for a scan.
+    bool stay = web::running() && web::home() && web::homeConnected();
+    String connected = stay ? web::ssid() : String();
+    if (!stay) {
+        web::stop();
+        WiFi.mode(WIFI_STA);
+    }
     int n = WiFi.scanNetworks();
     networks.clear();
     for (int i = 0; i < n; ++i) {
@@ -1161,21 +1223,36 @@ void scanNetworks()
         if (!ssid.length()) continue;
         bool dup = false;
         for (auto& e : networks) if (e.ssid == ssid) { dup = true; e.rssi = std::max(e.rssi, (int)WiFi.RSSI(i)); }
-        if (!dup) networks.push_back({ssid, WiFi.RSSI(i), WiFi.encryptionType(i) == WIFI_AUTH_OPEN});
+        if (!dup)
+            networks.push_back({ssid, WiFi.RSSI(i), WiFi.encryptionType(i) == WIFI_AUTH_OPEN,
+                                store::networkBySsid(ssid) != nullptr, true, ssid == connected});
     }
     WiFi.scanDelete();
-    WiFi.mode(WIFI_OFF);
-    std::sort(networks.begin(), networks.end(), [](const Network& a, const Network& b) { return a.rssi > b.rssi; });
+    if (!stay) WiFi.mode(WIFI_OFF);
+    for (const auto& sv : store::settings.networks) {
+        bool here = false;
+        for (const auto& e : networks) here |= e.ssid == sv.ssid;
+        if (!here) networks.push_back({sv.ssid, -999, !sv.pass.length(), true, false, sv.ssid == connected});
+    }
+    // Saved networks first (the connected one at the very top), then the rest by signal.
+    std::stable_sort(networks.begin(), networks.end(), [](const Network& a, const Network& b) {
+        if (a.connected != b.connected) return a.connected;
+        if (a.saved != b.saved) return a.saved;
+        return a.rssi > b.rssi;
+    });
     netSel = 0;
+    netForgetArmedAt = 0;
     screen = Screen::WifiScan;
 }
 
-void chooseHome(const String& ssid, const String& pass)
+// Next step after choosing a network (and typing its password): where it is.
+void pickNetworkLocation()
 {
-    store::settings.homeSsid = ssid;
-    store::settings.homePass = pass;
-    if (!store::saveSettings()) toast("Not saved: no flash storage", WARN);
-    openWeb();
+    const store::WifiNet* sv = store::networkBySsid(netSsid);
+    auto v = spots();
+    netLocSel = spotIndex(v, sv ? sv->location : store::settings.hereLocation, "");
+    netLocFirst = 0;
+    screen = Screen::WifiLoc;
 }
 
 void changePower(int delta)
@@ -1263,21 +1340,9 @@ void handleKeys()
     // Text entry screens take every printable key.
     if (screen == Screen::Edit) {
         if (back) { screen = editReturn; return; }
-        String& field = editField == 0 ? editName : editLoc;
-        size_t max = editField == 0 ? store::NAME_LEN : store::LOCATION_LEN;
-        if (k.tab && editField == 1) {
-            auto locs = store::locations();
-            if (!locs.empty()) {
-                editLocCycle = (editLocCycle + 1) % locs.size();
-                editLoc = locs[editLocCycle];
-            }
-            return;
-        }
-        if (k.tab && editField == 0) { editField = 1; return; }
-        if (k.del && field.length()) field.remove(field.length() - 1);
-        else if (k.del && editField == 1) editField = 0;
+        if (k.del && editName.length()) editName.remove(editName.length() - 1);
         for (char c : k.word)
-            if (c >= 32 && c <= 126 && c != '`' && field.length() < max) field += c;
+            if (c >= 32 && c <= 126 && c != '`' && editName.length() < store::NAME_LEN) editName += c;
         if (k.enter) commitEdit();
         return;
     }
@@ -1286,7 +1351,22 @@ void handleKeys()
         if (back) { screen = Screen::WifiScan; return; }
         if (k.del && netPass.length()) netPass.remove(netPass.length() - 1);
         for (char c : k.word) if (c >= 32 && c <= 126 && netPass.length() < 63) netPass += c;
-        if (k.enter) chooseHome(netSsid, netPass);
+        if (k.enter) pickNetworkLocation();
+        return;
+    }
+
+    if (screen == Screen::WifiLoc) {
+        auto choices = spots();
+        if (back) { screen = netOpen ? Screen::WifiScan : Screen::WifiPass; return; }
+        if (up && netLocSel > 0) netLocSel--;
+        if (down && netLocSel + 1 < (int)choices.size()) netLocSel++;
+        if (k.enter) {
+            const Spot& sp = choices[std::min(netLocSel, (int)choices.size() - 1)];
+            store::rememberNetwork(netSsid, netPass, sp.location);
+            if (!store::saveSettings()) toast("Not saved: no flash storage", WARN);
+            web::stop();
+            openWeb(netSsid);
+        }
         return;
     }
 
@@ -1304,13 +1384,13 @@ void handleKeys()
         if (k.enter && !list.empty()) {
             const String epc = list[std::min(pickSel, (int)list.size() - 1)]->epc;
             if (pickFor == PickFor::Find) startFind(epc);
-            else startEdit(epc, Screen::Picker);
+            else openDetails(epc, Screen::Picker);
             return;
         }
         for (char c : k.word) {
-            if ((c == ';' || c == '<') && pickSel > 0) pickSel--;
-            else if ((c == '.' || c == '>') && pickSel + 1 < (int)list.size()) pickSel++;
-            else if (c >= 32 && c <= 126 && c != ';' && c != '.' && c != '<' && c != '>' && pickFilter.length() < 16) { pickFilter += c; pickSel = 0; }
+            if (c == ';' || c == '<' || c == ',') { if (pickSel > 0) pickSel--; }   // , (the < key) goes up too
+            else if (c == '.' || c == '>') { if (pickSel + 1 < (int)list.size()) pickSel++; }
+            else if (c >= 32 && c <= 126 && c != '/' && pickFilter.length() < 16) { pickFilter += c; pickSel = 0; }
         }
         return;
     }
@@ -1333,6 +1413,7 @@ void handleKeys()
     }
 
     if (screen == Screen::Scan) {
+        up |= left;                       // , (the < key) also goes up
         const int n = session::seen.size();
         int sel = 0;
         if (selEpc.length())
@@ -1343,7 +1424,12 @@ void handleKeys()
             return;
         }
         if (space) { setScanning(!reader::scanning()); return; }
-        if (k.enter && n) { startEdit(session::seen[n - 1 - sel].epc, Screen::Scan); return; }
+        if (k.enter && n) {
+            const String& epc = session::seen[n - 1 - sel].epc;
+            if (store::byEpc(epc)) openDetails(epc, Screen::Scan);   // known: view; new: name it
+            else startEdit(epc, Screen::Scan);
+            return;
+        }
         if (k.del && n) {
             if (clearArmedAt && millis() - clearArmedAt < 2000) {
                 session::clear();
@@ -1361,7 +1447,8 @@ void handleKeys()
     }
 
     // Lists without left/right: , (the left-arrow key) also goes up.
-    if (screen == Screen::AuditPick || screen == Screen::CurrentPick || screen == Screen::PastAudits) up |= left;
+    if (screen == Screen::AuditPick || screen == Screen::CurrentPick || screen == Screen::PastAudits ||
+        screen == Screen::WifiLoc || screen == Screen::WifiScan) up |= left;
 
     if (screen == Screen::AuditPick) {
         auto choices = spots();
@@ -1480,21 +1567,37 @@ void handleKeys()
     if (screen == Screen::WifiScan) {
         unsigned count = networks.size() + 1;
         if (back) { screen = Screen::Menu; return; }
-        if (up) netSel = (netSel + count - 1) % count;
-        if (down) netSel = (netSel + 1) % count;
-        if (k.enter) {
-            if (netSel == networks.size()) {
-                store::settings.homeSsid = store::settings.homePass = "";
+        if (up) { netSel = (netSel + count - 1) % count; netForgetArmedAt = 0; }
+        if (down) { netSel = (netSel + 1) % count; netForgetArmedAt = 0; }
+        if (k.del && netSel < networks.size() && networks[netSel].saved) {
+            if (netForgetArmedAt && millis() - netForgetArmedAt < 2000) {
+                store::forgetNetwork(networks[netSel].ssid);
                 store::saveSettings();
-                toast("The web page will use the hotspot", MUTED);
-                screen = Screen::Menu;
-            } else if (networks[netSel].open) {
-                chooseHome(networks[netSel].ssid, "");
+                toast("Forgot " + networks[netSel].ssid, MUTED);
+                if (networks[netSel].inRange) networks[netSel].saved = false;
+                else { networks.erase(networks.begin() + netSel); if (netSel > networks.size()) netSel = networks.size(); }
+                netForgetArmedAt = 0;
             } else {
-                netSsid = networks[netSel].ssid;
-                netPass = netSsid == store::settings.homeSsid ? store::settings.homePass : "";
-                screen = Screen::WifiPass;
+                netForgetArmedAt = millis();
             }
+            return;
+        }
+        if (k.enter) {
+            netForgetArmedAt = 0;
+            if (netSel == networks.size()) {
+                web::stop();
+                busy("WEB PAGE", "Starting hotspot...");
+                if (!web::start("", true)) toast("Wi-Fi failed to start", BAD);
+                screen = Screen::Web;
+                return;
+            }
+            const auto& n = networks[netSel];
+            const store::WifiNet* sv = store::networkBySsid(n.ssid);
+            netSsid = n.ssid;
+            netPass = sv ? sv->pass : "";
+            netOpen = n.open;
+            if (n.open) pickNetworkLocation();
+            else screen = Screen::WifiPass;
         }
         return;
     }
@@ -1674,6 +1777,43 @@ void serviceConsole()
         if (sp > 0) { cmd = line.substring(0, sp); arg = line.substring(sp + 1); arg.trim(); }
         line = "";
         if (cmd == "info") consoleInfo();
+        // Saved Wi-Fi networks. Fields are tab-separated (SSIDs may hold spaces):
+        //   nets                            list (passwords not shown)
+        //   netadd SSID<TAB>PASS<TAB>LOC    add or replace; LOC must be a location, or empty
+        //   netloc SSID<TAB>LOC             link (or, with no LOC, unlink) a saved network
+        //   netdel SSID                     forget it
+        else if (cmd == "nets") {
+            Serial.printf("current location: %s\n", store::settings.hereLocation.c_str());
+            for (const auto& n : store::settings.networks)
+                Serial.printf("net: %s | location %s | pw %u chars\n", n.ssid.c_str(),
+                              n.location.length() ? n.location.c_str() : "(none)", n.pass.length());
+        } else if (cmd == "netadd" || cmd == "netloc") {
+            std::vector<String> f;
+            int from = 0;
+            for (;;) {
+                int t = arg.indexOf('\t', from);
+                f.push_back(arg.substring(from, t < 0 ? arg.length() : t));
+                if (t < 0) break;
+                from = t + 1;
+            }
+            bool add = cmd == "netadd";
+            String ssid = f[0], pass = add && f.size() > 1 ? f[1] : String();
+            String loc = f.size() > (add ? 2u : 1u) ? f[add ? 2 : 1] : String();
+            loc.trim();
+            const store::Place* pl = loc.length() ? store::placeByName(loc) : nullptr;
+            const store::WifiNet* old = store::networkBySsid(ssid);
+            if (!ssid.length()) Serial.println("netadd: no SSID");
+            else if (loc.length() && !pl) Serial.printf("%s: no location named %s\n", cmd.c_str(), loc.c_str());
+            else if (!add && !old) Serial.printf("netloc: %s isn't saved\n", ssid.c_str());
+            else {
+                if (add) store::rememberNetwork(ssid, pass, pl ? pl->name : String());
+                else const_cast<store::WifiNet*>(old)->location = pl ? pl->name : String();
+                Serial.printf("%s %s: %s\n", cmd.c_str(), ssid.c_str(), store::saveSettings() ? "saved" : "save failed");
+            }
+        } else if (cmd == "netdel") {
+            bool ok = store::forgetNetwork(arg);
+            Serial.printf("netdel %s: %s\n", arg.c_str(), ok ? (store::saveSettings() ? "forgotten" : "save failed") : "not saved");
+        }
         else if (cmd == "ant") Serial.printf("antenna %ld: %s\n", arg.toInt(), reader::setAntenna(arg.toInt()) ? "ok" : "rejected");
         else if (cmd == "prof") {
             int p = strtol(arg.c_str(), nullptr, 16);
@@ -1753,12 +1893,17 @@ void setup()
     else if (reader::power() != store::settings.power) reader::setPower(store::settings.power);
     battery = M5Cardputer.Power.getBatteryLevel();
     batteryAt = millis();
-    // With a home network set, be on it from boot so the page is always reachable.
-    if (store::settings.homeSsid.length()) {
-        splash("Joining " + store::settings.homeSsid + "...");
+    // With networks saved, be on one from boot so the page is always reachable. The current
+    // location's network is tried first; finding another saved one moves the current location there.
+    const auto& nets = store::settings.networks;
+    if (!nets.empty()) {
+        splash(nets.size() == 1 ? "Joining " + nets[0].ssid + "..." : String("Looking for saved Wi-Fi..."));
         if (!web::start()) toast("Wi-Fi failed to start", BAD);
         else if (!web::home()) toast("Couldn't join: " + web::homeFailReason(), WARN);
-        else toast("Web: tags.local  (" + shownIp() + ")", GOOD);
+        else {
+            String moved = afterJoin();
+            toast(moved.length() ? moved : "Web: tags.local  (" + shownIp() + ")", GOOD);
+        }
     }
 }
 

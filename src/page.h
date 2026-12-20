@@ -14,6 +14,15 @@ static const char PAGE_HTML[] PROGMEM = R"HTML(<!doctype html>
 :root[data-theme=dark]{--bg:#151514;--card:#1f1f1d;--ink:#eeece6;--muted:#a19d93;--line:#34332f;--accent:#2dd4bf;--accent-ink:#06201d;--warn:#fbbf24;--danger:#f87171;--good:#4ade80;--hi:#12302b}
 a{color:var(--accent)}
 #themeBtn{padding:4px 10px;font-size:13px}
+#layoutSel{padding:4px 8px;font-size:13px;width:auto}
+/* Tabbed layout: one section at a time, chosen from the tab bar. */
+#tabs{display:none}
+body.tabbed #tabs{display:flex;flex-wrap:wrap;gap:4px;position:sticky;top:0;z-index:5;background:var(--bg);padding:6px 0 8px;margin-bottom:4px;border-bottom:1px solid var(--line)}
+#tabs button{padding:6px 12px;font-size:14px;background:var(--card);color:var(--ink);border:1px solid var(--line)}
+#tabs button.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+body.tabbed .sec{display:none}
+body.tabbed .sec.on{display:block}
+body.tabbed .sec>h2:first-child{margin-top:6px}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
 main{max-width:760px;margin:0 auto;padding:16px 16px 48px}
@@ -95,6 +104,10 @@ dialog .two>*{flex:1 1 180px}
 .places .pill{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
 .places .pill b{font-weight:400;color:var(--muted);cursor:pointer}
 .places .addarea{flex:1 1 140px}
+.places .wifi{margin-top:8px;font-size:14px}
+.places .on{color:var(--good);font-weight:600}
+.places .wform input{flex:1 1 140px}
+.places .others{margin-top:12px;font-size:14px}
 mark{background:var(--hi);color:var(--accent);font-weight:600;border-radius:3px;padding:0 2px}
 .findres{margin-top:10px;display:flex;flex-direction:column;gap:6px}
 .findres .hit{border:1px solid var(--line);border-radius:10px;padding:8px 10px}
@@ -145,8 +158,10 @@ applyTheme();setInterval(applyTheme,60000);
 <header><h1>Cardputer ADV RFID Tag 'n Track <small id=devName class=status style="font-weight:400"></small></h1>
 <div class=row><span id=status class=status>Connecting…</span>
 <button id=scanBtn disabled>Start scan</button><button id=clearBtn class=quiet>Clear</button></div>
-<button id=themeBtn class=quiet></button>
+<span class=row style="gap:6px"><button id=themeBtn class=quiet></button>
+<select id=layoutSel aria-label="Page layout"><option value=list>Layout: vertical list</option><option value=tabs>Layout: tabbed</option></select></span>
 <div class=curloc><label for=curLoc style="white-space:nowrap">Current Location:</label><select id=curLoc></select><span class=status style="font-weight:400">Set this to your current location so that new tags and audits will be marked as being at this location.</span></div></header>
+<nav id=tabs></nav>
 
 <h2>Find <span>searches every line of every Contents list</span></h2>
 <div class=card>
@@ -209,8 +224,8 @@ applyTheme();setInterval(applyTheme,60000);
 <ol>
 <li><b>Set up places.</b> Under <b>Locations</b>, add the places you keep things (Home, Garage, Storage unit) and the areas inside each one (Top shelf, Hall closet, Bin 12).</li>
 <li><b>Set your Current Location</b> at the top of this page, or on the Cardputer's menu. Everything you tag or audit from now on is marked as being there.</li>
-<li><b>Tag things.</b> Scan a new tag and name it, on the Cardputer (<kbd>ENTER</kbd> on the scan list) or here under <b>Seen this session</b>.</li>
-<li><b>Add details here.</b> Press <b>Edit</b> on an item to set its type, area, contents (one thing per line), details and notes.</li>
+<li><b>Tag things.</b> Scan a new tag and name it, on the Cardputer (<kbd>ENTER</kbd> on the scan list) or here under <b>Seen this session</b>. A new tag gets the Current Location.</li>
+<li><b>Add details here.</b> Press <b>Edit</b> on an item to set its type, area, contents (one thing per line), details and notes. On the Cardputer, <kbd>ENTER</kbd> on a known tag (in the scan list or Menu → Items) shows them, and <kbd>ENTER</kbd> again renames it. Location, area and the rest are changed here; audits move items between locations.</li>
 <li><b>Look things up.</b> Use <b>Find</b> to see which box holds something, then <b>Search</b> to walk the shelves until the Cardputer beeps at the right one.</li>
 <li><b>Audit now and then.</b> Start an audit, sweep the room, and see what's here, what's missing and what moved.</li>
 <li><b>Back up.</b> Download <b>items.json</b> from time to time, and merge between Cardputers if you use two.</li>
@@ -249,7 +264,7 @@ applyTheme();setInterval(applyTheme,60000);
 
 <details><summary>Locations and areas</summary>
 <p>A <b>location</b> is a place: a building, an address or a room. An <b>area</b> is somewhere inside one: a shelf, a cabinet, a bin. You define both, and each location has its own areas. Renaming one moves its items along. One that still has items can't be deleted.</p>
-<p>The <b>Current Location</b> is where you are now. New tags get it, and audits check it. Set it whenever you move to another place. Areas aren't preset, since you move between them freely; set an item's area in its editor.</p></details>
+<p>The <b>Current Location</b> is where you are now. New tags get it, and audits check it. Set it whenever you move to another place, or give each location its Wi-Fi network and the Cardputer sets it for you when it joins that network. Areas aren't preset, since you move between them freely; set an item's area in its editor.</p></details>
 
 <details><summary>Types and details</summary>
 <p>A type says what kind of thing an item is: Box, Bin, Case, Equipment, or whatever you add. Each type has <b>detail names</b>, the details that kind of thing usually has. When you give an item a type, those appear in its editor ready to fill in. They're suggestions: any item can have other details too. A type that items still use can't be deleted.</p></details>
@@ -276,7 +291,7 @@ applyTheme();setInterval(applyTheme,60000);
 <p>Everything is kept in the Cardputer's own flash, since the microSD can't be used while the UHF cap is fitted (see The hardware). It survives power-off.</p></details>
 
 <details><summary>Wi-Fi, this page and the clock</summary>
-<p>On the Cardputer, Menu → Home Wi-Fi joins your network, and the page is then at <b>tags.local</b> or the address on its screen. Without one, it makes its own hotspot: join that, then open the address shown. The Cardputer has no battery clock. It sets the time from the internet on your Wi-Fi, or from this page when you open it. Changes made before that are dated as soon as it knows. The page turns dark from 7 pm to 7 am; the Theme button can fix it to light or dark.</p></details>
+<p>Each location can have its own Wi-Fi network: set it under <b>Locations</b> on this page (its Wi-Fi line), even for a place you haven't been to yet, or on the Cardputer with Menu → Wi-Fi networks while you're there. The Cardputer remembers up to eight. At power-on it tries the current location's network first; if that one isn't in range it joins another saved one, and the current location changes to that network's location. Passwords are saved on the Cardputer and never shown on this page. In the Cardputer's list, saved networks come first: a green dot is the one it's connected to, a red dot a saved one it isn't. The page is then at <b>tags.local</b> or the address on its screen. With no saved network in range, it makes its own hotspot: join that, then open the address shown. The Cardputer has no battery clock. It sets the time from the internet on your Wi-Fi, or from this page when you open it. Changes made before that are dated as soon as it knows. The page turns dark from 7 pm to 7 am; the Theme button can fix it to light or dark. <b>Layout</b>, next to it, shows the sections one under another or as tabs along the top; this browser remembers the choice.</p></details>
 
 <details><summary>Cardputer keys</summary>
 <table>
@@ -324,12 +339,35 @@ applyTheme();setInterval(applyTheme,60000);
 </form></dialog>
 <div id=msg class=msg></div>
 <script>
-let version=0,items=[],types=[],places=[],seen=[],state=null,auditList=[];
+let version=0,items=[],types=[],places=[],seen=[],state=null,auditList=[],wifi=[];
 const drafts={};   // unsaved name/location/area typed for new tags, by EPC
 const $=id=>document.getElementById(id);
 $('themeBtn').onclick=()=>{const p=localStorage.theme||'auto';localStorage.theme=THEMES[(THEMES.indexOf(p)+1)%3];applyTheme()};
 applyTheme();
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// Layout: the sections one under another (as written), or one at a time behind tabs. Each <h2> and
+// what follows it, up to the next <h2>, becomes a section; the choice and the open tab are kept
+// in this browser.
+(function(){
+  const main=document.querySelector('main'),secs=[];
+  [...main.querySelectorAll(':scope>h2')].forEach(h=>{
+    const sec=document.createElement('section');sec.className='sec';
+    const label=(h.firstChild&&h.firstChild.nodeType===3?h.firstChild.textContent:h.textContent).trim();
+    sec.dataset.tab=label;h.before(sec);
+    let n=h;while(n&&!(n!==h&&n.tagName==='H2')&&!(n.tagName==='DATALIST')&&n.id!=='areaLists'){const nx=n.nextSibling;sec.appendChild(n);n=nx}
+    secs.push(sec);
+  });
+  const nav=$('tabs');
+  nav.innerHTML=secs.map(s=>`<button type=button>${esc(s.dataset.tab)}</button>`).join('');
+  const btns=[...nav.children];
+  window.showTab=name=>{const i=Math.max(0,secs.findIndex(s=>s.dataset.tab===name));
+    secs.forEach((s,k)=>s.classList.toggle('on',k===i));btns.forEach((b,k)=>b.classList.toggle('on',k===i));
+    localStorage.tab=secs[i].dataset.tab};
+  btns.forEach((b,k)=>b.onclick=()=>{showTab(secs[k].dataset.tab);window.scrollTo(0,0)});
+  const apply=()=>{const t=localStorage.layout==='tabs';document.body.classList.toggle('tabbed',t);$('layoutSel').value=t?'tabs':'list'};
+  $('layoutSel').onchange=e=>{localStorage.layout=e.target.value;apply()};
+  showTab(localStorage.tab||'Find');apply();
+})();
 function toast(t){const m=$('msg');m.textContent=t;m.classList.add('show');clearTimeout(m._t);m._t=setTimeout(()=>m.classList.remove('show'),2400)}
 async function post(path,data){
   let j;
@@ -494,6 +532,35 @@ function renderItems(){
   el.querySelectorAll('.tag').forEach(row=>{row.querySelector('.edit').onclick=()=>openEditor(row.dataset.epc)});
 }
 
+// Each location's Wi-Fi: the Cardputer joins it at power-on and then makes this the current
+// location. Passwords are never sent back to the page.
+function wifiRow(loc){
+  const n=wifi.find(w=>same(w.location,loc));
+  const info=n?`<b>${esc(n.ssid)}</b> · ${n.secured?'password saved':'open network'}${n.connected?' · <span class=on>connected now</span>':''}`:'<span class=status>none</span>';
+  return `<div class=wifi><div class=row>Wi-Fi: ${info}
+    <button class="quiet wedit">${n?'Change':'Add Wi-Fi'}</button>${n?'<button class="quiet wdel">Remove</button>':''}</div>
+    <div class="row wform" hidden><input class=wssid placeholder="Wi-Fi name" maxlength=32 value="${n?esc(n.ssid):''}" autocomplete=off>
+    <input class=wpass type=password placeholder="${n&&n.secured?'Password (empty keeps the saved one)':'Password'}" maxlength=63 autocomplete=new-password>
+    <button class=wsave>Save</button><button class="quiet wcancel">Cancel</button></div></div>`;
+}
+function wireWifi(row,loc){
+  const f=row.querySelector('.wform'),ed=row.querySelector('.wedit'),del=row.querySelector('.wdel');
+  ed.onclick=()=>{f.hidden=false;row.querySelector('.wssid').focus()};
+  row.querySelector('.wcancel').onclick=()=>{f.hidden=true;blur();renderPlaces()};
+  const save=()=>{const ssid=row.querySelector('.wssid').value.trim(),pass=row.querySelector('.wpass').value;
+    if(!ssid){toast('Type the Wi-Fi name');return}
+    blur();post('/api/placewifi',{location:loc,ssid,pass}).then(j=>j&&toast('Wi-Fi saved for '+loc))};
+  row.querySelector('.wsave').onclick=save;
+  f.querySelectorAll('input').forEach(i=>i.onkeydown=e=>{if(e.key==='Enter')save()});
+  if(del)del.onclick=()=>{if(confirm(`Forget the Wi-Fi for ${loc}?`))post('/api/placewifi',{location:loc,ssid:''}).then(j=>j&&toast('Wi-Fi removed'))};
+}
+// Saved networks not linked to any location (e.g. saved from the Cardputer with "No location").
+function otherNets(){
+  const o=wifi.filter(w=>!places.some(p=>same(p.name,w.location)));
+  if(!o.length)return'';
+  return `<div class=others>Also saved, not linked to a location: ${o.map(w=>`<span class=pill>${esc(w.ssid)}${w.connected?' <span class=on>connected</span>':''} <b class=wforget data-ssid="${esc(w.ssid)}" title="Forget">✕</b></span>`).join(' ')}
+    <div class=note>Give a location this network under its Wi-Fi line to link it.</div></div>`;
+}
 function renderPlaces(){
   const el=$('places');
   if(busy(el))return;
@@ -504,7 +571,8 @@ function renderPlaces(){
     <span class=status>${used} item${used==1?'':'s'}</span><button class=psave disabled>Rename</button><button class="danger pdel" ${used?'disabled title="Move its items first"':''}>Delete</button></div>
     <div class=pills>${p.areas.map(a=>{const n=items.filter(i=>same(i.location,p.name)&&same(i.area,a)).length;
       return `<span class=pill data-area="${esc(a)}"><span class=aname title="Click to rename">${esc(a)}</span>${n?` <small class=status>${n}</small>`:` <b class=adel title="Delete">✕</b>`}</span>`}).join('')}</div>
-    <div class=row style="margin-top:8px"><input class=addarea placeholder="Add an area to ${esc(p.name)}" maxlength=32><button class="quiet aadd">Add area</button></div></div>`}).join('');
+    <div class=row style="margin-top:8px"><input class=addarea placeholder="Add an area to ${esc(p.name)}" maxlength=32><button class="quiet aadd">Add area</button></div>
+    ${wifiRow(p.name)}</div>`}).join('')+otherNets();
   el.querySelectorAll('.prow').forEach(row=>{
     const name=row.dataset.name,inp=row.querySelector('.pname'),sv=row.querySelector('.psave');
     inp.oninput=()=>sv.disabled=same(inp.value,name)&&inp.value===name;
@@ -513,11 +581,14 @@ function renderPlaces(){
     row.querySelector('.pdel').onclick=()=>{if(confirm(`Delete the location ${name}?`))post('/api/placedelete',{name}).then(j=>j&&toast('Deleted'))};
     const add=row.querySelector('.addarea'),addIt=()=>{blur();if(add.value.trim())post('/api/area',{location:name,name:add.value}).then(j=>j&&toast('Area added'))};
     row.querySelector('.aadd').onclick=addIt;add.onkeydown=e=>{if(e.key==='Enter')addIt()};
+    wireWifi(row,name);
     row.querySelectorAll('.pill').forEach(pill=>{const a=pill.dataset.area;
       pill.querySelector('.aname').onclick=()=>{const n=prompt(`Rename the area "${a}" in ${name} to:`,a);if(n&&n!==a)post('/api/area',{location:name,old:a,name:n}).then(j=>j&&toast('Renamed'))};
       const d=pill.querySelector('.adel');if(d)d.onclick=()=>post('/api/areadelete',{location:name,name:a}).then(j=>j&&toast('Area deleted'));
     });
   });
+  el.querySelectorAll('.wforget').forEach(b=>b.onclick=()=>{const ssid=b.dataset.ssid;
+    if(confirm(`Forget the Wi-Fi network ${ssid}?`))post('/api/wifidelete',{ssid}).then(j=>j&&toast('Forgot '+ssid))});
 }
 $('addPlace').onclick=()=>{const v=$('newPlace').value.trim();if(v)post('/api/place',{name:v}).then(j=>{if(j){$('newPlace').value='';toast('Location added')}})};
 $('newPlace').onkeydown=e=>{if(e.key==='Enter')$('addPlace').click()};
@@ -598,8 +669,11 @@ function renderFind(){
   el.querySelectorAll('.one').forEach(b=>b.onclick=()=>{const epc=b.closest('.hit').dataset.epc;
     post('/api/search',{q:$('findQ').value.trim(),epc}).then(j=>j&&toast('Searching for '+byEpc(epc).name))});
 }
+let wasLive=false;
 function renderLive(){
   const s=state&&state.search;
+  if(s&&!wasLive&&document.body.classList.contains('tabbed'))showTab('Find');
+  wasLive=!!s;
   $('live').hidden=!s;if(!s)return;
   const found=s.targets.filter(t=>t.age>=0).length;
   $('liveTitle').textContent=`Searching for “${s.q}”: ${found} of ${s.targets.length} found`;
@@ -628,7 +702,7 @@ async function poll(){
     $('status').textContent=st;$('status').className='status'+(rd.alive&&state.storage?'':' bad');
     $('scanBtn').disabled=!rd.alive;$('scanBtn').textContent=rd.scanning?'Stop scan':'Start scan';
     seen=state.seen;
-    if(state.items){items=state.items;types=state.types||[];places=state.locations||[];auditList=state.audits||[];version=state.version;
+    if(state.items){items=state.items;types=state.types||[];places=state.locations||[];wifi=state.wifi||[];auditList=state.audits||[];version=state.version;
       renderLists();renderItems();renderPlaces();renderTypes();renderFind();renderCurrent()}
     renderSeen();renderAudit();renderLive();renderPastAudits();
   }catch(e){$('status').textContent='Not connected: join the Tags Wi-Fi';$('status').className='status bad'}
